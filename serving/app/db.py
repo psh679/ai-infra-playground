@@ -11,7 +11,12 @@ def get_conn():
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     return conn
-
+def get_db():
+    conn = get_conn()
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 def import_contacts_from_csv():
     if not CSV_PATH.exists():
@@ -90,7 +95,8 @@ def init_db():
     conn.close()
 
 
-def create_contact(payload: Dict[str, Any]) -> Dict[str, Any]:
+
+def create_contact(db, payload: Dict[str, Any]) -> Dict[str, Any]:
     name = (payload.get("name") or "").strip()
     phone = (payload.get("phone") or "").strip()
     email = (payload.get("email") or "").strip()
@@ -100,65 +106,126 @@ def create_contact(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not name or not phone or not email:
         raise ValueError("name, phone, and email are required")
 
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO contacts (name, phone, email, address, note)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (name, phone, email, address, note),
-    )
-    conn.commit()
-    contact_id = cur.lastrowid
-    conn.close()
+    try:
+        cur = db.cursor()
+        cur.execute(
+            """
+            INSERT INTO contacts (name, phone, email, address, note)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (name, phone, email, address, note),
+        )
+        contact_id = cur.lastrowid
+        db.commit()
 
-    return {
-        "id": contact_id,
-        "name": name,
-        "phone": phone,
-        "email": email,
-        "address": address,
-        "note": note,
-    }
+        return {
+            "id": contact_id,
+            "name": name,
+            "phone": phone,
+            "email": email,
+            "address": address,
+            "note": note,
+        }
+    except Exception:
+        db.rollback()
+        raise
 
 
-def get_contact_by_id(contact_id: int) -> Optional[Dict[str, Any]]:
-    conn = get_conn()
-    cur = conn.cursor()
+def get_contact_by_id(
+    db,
+    contact_id: int,
+) -> Optional[Dict[str, Any]]:
+    cur = db.cursor()
     cur.execute(
         "SELECT id, name, phone, email, address, note FROM contacts WHERE id = ?",
         (contact_id,),
     )
     row = cur.fetchone()
-    conn.close()
     return dict(row) if row is not None else None
 
 
-def delete_contact(contact_id: int) -> bool:
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("DELETE FROM contacts WHERE id = ?", (contact_id,))
-    conn.commit()
-    deleted = cur.rowcount > 0
-    conn.close()
-    return deleted
+def delete_contact(db, contact_id: int) -> bool:
+    try:
+        cur = db.cursor()
+        cur.execute(
+            "DELETE FROM contacts WHERE id = ?",
+            (contact_id,),
+        )
+        db.commit()
+        return cur.rowcount > 0
+    except Exception:
+        db.rollback()
+        raise
 
 
-def get_contacts(limit: int = 100, offset: int = 0, q: Optional[str] = None) -> List[Dict[str, Any]]:
-    conn = get_conn()
-    cur = conn.cursor()
-    if q:
-        like_q = f"%{q}%"
+def update_contact(
+    db,
+    contact_id: int,
+    payload: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    name = (payload.get("name") or "").strip()
+    phone = (payload.get("phone") or "").strip()
+    email = (payload.get("email") or "").strip()
+    address = (payload.get("address") or "").strip()
+    note = (payload.get("note") or "").strip()
+
+    if not name or not phone or not email:
+        raise ValueError("name, phone, and email are required")
+
+    try:
+        cur = db.cursor()
         cur.execute(
-            "SELECT id, name, phone, email, address, note FROM contacts WHERE name LIKE ? OR email LIKE ? ORDER BY id LIMIT ? OFFSET ?",
-            (like_q, like_q, limit, offset),
+            """
+            UPDATE contacts
+            SET name = ?, phone = ?, email = ?, address = ?, note = ?
+            WHERE id = ?
+            """,
+            (name, phone, email, address, note, contact_id),
         )
-    else:
-        cur.execute(
-            "SELECT id, name, phone, email, address, note FROM contacts ORDER BY id LIMIT ? OFFSET ?",
-            (limit, offset),
-        )
+
+        if cur.rowcount == 0:
+            db.rollback()
+            return None
+
+        db.commit()
+        return get_contact_by_id(db, contact_id)
+    except Exception:
+        db.rollback()
+        raise
+
+
+def get_contacts(
+    db,
+    limit: int = 100,
+    offset: int = 0,
+    q: Optional[str] = None,
+    name: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    cur = db.cursor()
+
+    conditions = []
+    params = []
+
+    if q and q.strip():
+        like_q = f"%{q.strip()}%"
+        conditions.append("(name LIKE ? OR email LIKE ?)")
+        params.extend([like_q, like_q])
+
+    if name and name.strip():
+        conditions.append("name LIKE ?")
+        params.append(f"%{name.strip()}%")
+
+    sql = """
+        SELECT id, name, phone, email, address, note
+        FROM contacts
+    """
+
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
+
+    sql += " ORDER BY id LIMIT ? OFFSET ?"
+    params.extend([limit, offset])
+
+    cur.execute(sql, params)
     rows = cur.fetchall()
-    conn.close()
     return [dict(row) for row in rows]

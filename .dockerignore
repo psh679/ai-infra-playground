@@ -1,0 +1,13 @@
+.git
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+**/.pytest_cache
+**/*.db
+**/*.db-journal
+**/*.sqlite
+**/*.sqlite3
+**/*.bak
+tests
+requirements-dev.txt
